@@ -7,67 +7,212 @@
     <meta name="keywords" content="ai">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <style>
-    body {background-color:#222; max-width:800px; color:#fff; line-height: 1.6;
-    font-family: monospace; font-size: 0.7em;
-    margin:40px auto; padding: 0 10px;}
-    .countdown {font-family: monospace; font-size: 1.4em; margin: 1.5em 0; text-align: center;}
-    .scope {display: block; width: min(100%, 640px); aspect-ratio: 1; margin: 2em auto;
+    html, body {width: 100%; height: 100%; margin: 0;}
+    html {background-color: #222;}
+    body {min-height: 100vh; min-height: 100dvh; display: grid; place-items: center;
+    overflow: hidden; background-color: #222;}
+    audio {display: none;}
+    .scope {display: block; width: min(100vw, 100vh); height: min(100vw, 100vh);
+    width: min(100vw, 100dvh); height: min(100vw, 100dvh); margin: 0;
     background: transparent; border: 0; outline: 0;}
+    .audio-toggle {position: fixed; right: 10px; bottom: 10px;
+    right: max(10px, env(safe-area-inset-right)); bottom: max(10px, env(safe-area-inset-bottom));
+    z-index: 2; display: grid; place-items: center; width: 36px; height: 36px; padding: 8px;
+    border: 0; border-radius: 50%; appearance: none; -webkit-appearance: none;
+    color: rgba(255, 255, 255, 0.52); background: rgba(34, 34, 34, 0.34);
+    cursor: pointer; touch-action: manipulation; transition: color 140ms ease, background 140ms ease;}
+    .audio-toggle svg {display: block; width: 20px; height: 20px; overflow: visible;}
+    .audio-toggle .audio-waves, .audio-toggle .audio-slash {transition: opacity 140ms ease;}
+    .audio-toggle .audio-slash {opacity: 0;}
+    .audio-toggle.is-off .audio-waves {opacity: 0;}
+    .audio-toggle.is-off .audio-slash {opacity: 1;}
+    .audio-toggle:hover {color: rgba(255, 255, 255, 0.82); background: rgba(34, 34, 34, 0.52);}
+    .audio-toggle:focus-visible {outline: 1px solid rgba(255, 255, 255, 0.72); outline-offset: 2px;}
 </style>
 </head>
 <body>
-    <section class="countdown" aria-label="Countdown">
-        <time id="countdown" data-target="26-07-14-21-00">000d 00h 00m 00s</time>
-    </section>
-    <canvas class="scope" id="phase-lattice" width="640" height="640" aria-label="Phase lattice oscilloscope"></canvas>
+    <audio id="audio-fallback" loop preload="none">
+        <source src="index.wav" type="audio/wav">
+        Your browser does not support HTML5 audio.
+    </audio>
+    <canvas class="scope" id="phyllotaxis-field" width="640" height="640" aria-label="Phyllotaxis spiral field"></canvas>
+    <button class="audio-toggle is-off" id="audio-toggle" type="button" aria-label="Play audio" aria-pressed="false">
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M4.5 9.25h3.1L12 5.6v12.8l-4.4-3.65H4.5z" fill="currentColor"></path>
+            <path class="audio-waves" d="M15.1 8.25a5.15 5.15 0 0 1 0 7.5M17.6 5.75a8.55 8.55 0 0 1 0 12.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"></path>
+            <path class="audio-slash" d="M4.25 4.25 19.75 19.75" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"></path>
+        </svg>
+    </button>
     <script>
-        const countdown = document.getElementById("countdown");
-        const [yy, mm, dd, hh, ss] = countdown.dataset.target.split("-").map(Number);
-        const target = new Date(2000 + yy, mm - 1, dd, hh, 0, ss);
+        const fallbackAudio = document.getElementById("audio-fallback");
+        const audioToggle = document.getElementById("audio-toggle");
+        const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
+        let seamlessAudioContext = null;
+        let seamlessAudioSource = null;
+        let seamlessAudioGain = null;
+        let seamlessAudioFailed = false;
+        let audioMuted = false;
 
-        function pad(value) {
-            return String(value).padStart(2, "0");
+        function audioIsOn() {
+            if (seamlessAudioSource && seamlessAudioContext) {
+                return seamlessAudioContext.state === "running" && !audioMuted;
+            }
+
+            return fallbackAudio ? fallbackAudio.paused === false : false;
         }
 
-        function updateCountdown() {
-            const remaining = Math.max(0, target - new Date());
-            const totalSeconds = Math.floor(remaining / 1000);
-            const days = Math.floor(totalSeconds / 86400);
-            const hours = Math.floor((totalSeconds % 86400) / 3600);
-            const minutes = Math.floor((totalSeconds % 3600) / 60);
-            const seconds = totalSeconds % 60;
-
-            countdown.textContent = `${days}d ${pad(hours)}h ${pad(minutes)}m ${pad(seconds)}s`;
-            countdown.dateTime = target.toISOString();
+        function updateAudioToggle() {
+            const isOn = audioIsOn();
+            audioToggle.classList.toggle("is-off", !isOn);
+            audioToggle.setAttribute("aria-pressed", String(isOn));
+            audioToggle.setAttribute("aria-label", isOn ? "Turn audio off" : "Play audio");
+            audioToggle.title = isOn ? "Turn audio off" : "Play audio";
         }
 
-        updateCountdown();
-        setInterval(updateCountdown, 1000);
+        function tryFallbackAudio() {
+            if (
+                !seamlessAudioSource
+                && fallbackAudio
+                && fallbackAudio.paused !== false
+                && typeof fallbackAudio.play === "function"
+            ) {
+                fallbackAudio.play().then(updateAudioToggle).catch(updateAudioToggle);
+            }
+        }
 
-        const scope = document.getElementById("phase-lattice");
+        async function toggleAudio() {
+            if (seamlessAudioContext) {
+                if (audioIsOn()) {
+                    audioMuted = true;
+
+                    if (seamlessAudioGain) {
+                        seamlessAudioGain.gain.setTargetAtTime(0, seamlessAudioContext.currentTime, 0.015);
+                    }
+
+                    updateAudioToggle();
+                    return;
+                }
+
+                audioMuted = false;
+
+                if (seamlessAudioGain) {
+                    seamlessAudioGain.gain.setTargetAtTime(1, seamlessAudioContext.currentTime, 0.015);
+                }
+
+                if (seamlessAudioContext.state !== "running" && seamlessAudioContext.state !== "closed") {
+                    await seamlessAudioContext.resume().catch(() => {});
+                }
+
+                updateAudioToggle();
+                return;
+            }
+
+            if (seamlessAudioFailed) {
+                if (fallbackAudio.paused) {
+                    tryFallbackAudio();
+                } else {
+                    fallbackAudio.pause();
+                    updateAudioToggle();
+                }
+            }
+        }
+
+        async function loadSeamlessAudio(context) {
+            const response = await fetch("index.wav", { cache: "force-cache" });
+
+            if (!response.ok) {
+                throw new Error(`Unable to load index.wav (${response.status})`);
+            }
+
+            const audioBuffer = await context.decodeAudioData(await response.arrayBuffer());
+            const source = context.createBufferSource();
+            source.buffer = audioBuffer;
+            source.loop = true;
+            source.loopStart = 0;
+            source.loopEnd = audioBuffer.duration;
+            source.connect(seamlessAudioGain);
+            source.start(0);
+            seamlessAudioSource = source;
+            updateAudioToggle();
+        }
+
+        function initializeSeamlessAudio() {
+            if (!AudioContextConstructor) {
+                seamlessAudioFailed = true;
+                tryFallbackAudio();
+                return;
+            }
+
+            try {
+                seamlessAudioContext = new AudioContextConstructor();
+            } catch (error) {
+                seamlessAudioFailed = true;
+                tryFallbackAudio();
+                return;
+            }
+
+            const context = seamlessAudioContext;
+            seamlessAudioGain = context.createGain();
+            seamlessAudioGain.connect(context.destination);
+            context.onstatechange = updateAudioToggle;
+            context.resume().catch(() => {});
+            loadSeamlessAudio(context).catch(() => {
+                if (seamlessAudioContext === context) {
+                    seamlessAudioContext = null;
+                }
+
+                seamlessAudioFailed = true;
+                seamlessAudioGain = null;
+                context.close().catch(() => {});
+                tryFallbackAudio();
+                updateAudioToggle();
+            });
+        }
+
+        audioToggle.addEventListener("click", toggleAudio);
+        fallbackAudio.addEventListener("play", updateAudioToggle);
+        fallbackAudio.addEventListener("pause", updateAudioToggle);
+        initializeSeamlessAudio();
+        updateAudioToggle();
+
+        const scope = document.getElementById("phyllotaxis-field");
         const scopeContext = scope.getContext("2d");
-        const phaseLatticeConfig = {
-            phaseLatticeSamples: 384,
-            phaseLatticeRadius: 9.99,
-            phaseLatticePartialA: 3,
-            phaseLatticePartialB: 5,
-            phaseLatticePartialC: 7,
-            phaseLatticePartialD: 11,
-            phaseLatticeSpread: 0.01,
-            phaseLatticeFineAmount: 0.01,
-            phaseLatticeCrossMod: 0.01,
-            phaseLatticeFeedbackRepeats: 5,
-            phaseLatticeFeedbackAmount: 0.5,
-            phaseLatticeTwist: 0.5,
-            phaseLatticeFoldAmount: 0.5,
-            phaseLatticeMorphCycles: 1,
-            phaseLatticeDriftCycles: 8,
-            phaseLatticePhaseDistortion: 0.5,
-            visualDuration: 32,
+        const tau = Math.PI * 2;
+        const phyllotaxisGoldenDivergence = 0.3819660112501051;
+        const phyllotaxisConfig = Object.freeze({
+            duration: 4.0,
+            logicalTimeStart: 0.0,
+            logicalTimeEnd: 1.0,
+            phylloArms: 4,
+            phylloBreathAmount: 2.01,
+            phylloCurl: 4.01,
+            phylloDivergence: 0.4,
+            phylloDriftCycles: 1,
+            phylloLobeDepth: 0.5,
+            phylloLobes: 128,
+            phylloRadialPower: 0.01,
+            phylloRadius: 0.9,
+            phylloSeeds: 8,
+            phylloShells: 2,
+            phylloTraceSamples: 1024,
+            phylloTraceSmooth: 1.0,
+            phylloTraceStride: 4,
+            phylloTwist: 0.01,
             trailCount: 11,
             trailSpacing: 0.0028
-        };
+        });
+        const scopeFramesPerSecond = 30;
+        const scopeFrameInterval = 1000 / scopeFramesPerSecond;
+        const scopeMaxPixelRatio = 1.5;
+        const scopeMaxBackingSize = 1280;
+        const scopePhaseStepCount = Math.max(1, Math.round(phyllotaxisConfig.duration * scopeFramesPerSecond));
+        const scopePathCacheLimit = scopePhaseStepCount;
+        const scopePathCache = new Map();
+        const scopeBounds = fixedScopeBounds();
         let scopeStartTime = null;
+        let scopeLastFrameTime = null;
+        let scopeFrameRequest = null;
+        let scopeSizeDirty = true;
 
         function clip(value, min, max) {
             return Math.min(max, Math.max(min, value));
@@ -76,6 +221,10 @@
         function wrap(value, min, max) {
             const range = max - min;
             return ((((value - min) % range) + range) % range) + min;
+        }
+
+        function wrapIndex(index, length) {
+            return ((index % length) + length) % length;
         }
 
         function lerp(a, b, amount) {
@@ -94,129 +243,262 @@
             };
         }
 
-        function distPoint(a, b) {
+        function distance(a, b) {
             return Math.hypot(a.x - b.x, a.y - b.y);
         }
 
-        function toScreen(point, rect, bounds, pad = 0.08) {
-            const side = Math.min(rect.width, rect.height);
-            const usable = side * (1 - (pad * 2));
-            const scale = usable / bounds.span;
-            const cx = rect.left + (rect.width * 0.5);
-            const cy = rect.top + (rect.height * 0.5);
+        function closePath(path) {
+            if (path.length > 1 && distance(path[path.length - 1], path[0]) > 0.000001) {
+                return [...path, { ...path[0] }];
+            }
+
+            return path;
+        }
+
+        function phyllotaxisMotion(time) {
+            const phase = wrap(time, 0, 1);
+            const rise = Math.max(0, Math.sin(Math.PI * phase));
+            const complexity = smoothStep(rise);
+            const driftCycles = Math.max(0, Math.floor(phyllotaxisConfig.phylloDriftCycles));
+            const drift = (tau * phase * driftCycles)
+                + (Math.sin(tau * phase) * phyllotaxisConfig.phylloBreathAmount);
+
+            return { phase, complexity, drift };
+        }
+
+        function phyllotaxisDivergence() {
+            return phyllotaxisConfig.phylloDivergence ?? phyllotaxisGoldenDivergence;
+        }
+
+        function phyllotaxisPolarPoint(motion, radialNorm, theta, layerOffset = 0) {
+            const radius = phyllotaxisConfig.phylloRadius;
+            const radialPower = Math.max(0.05, phyllotaxisConfig.phylloRadialPower);
+            const lobes = Math.max(1, Math.floor(phyllotaxisConfig.phylloLobes));
+            const norm = clip(radialNorm, 0, 1);
+            const radial = Math.pow(norm, radialPower) * radius;
+            const warpedTheta = theta
+                + motion.drift
+                + (layerOffset * 0.21)
+                + (
+                    phyllotaxisConfig.phylloTwist
+                    * motion.complexity
+                    * norm
+                    * Math.sin((tau * norm * (lobes + 1)) - (motion.drift * 0.37))
+                );
+            const radialX = Math.cos(warpedTheta);
+            const radialY = Math.sin(warpedTheta);
+            const lobe = 1 + (
+                phyllotaxisConfig.phylloLobeDepth
+                * motion.complexity
+                * Math.sin(
+                    (warpedTheta * lobes)
+                    + (tau * norm * 3)
+                    + (motion.drift * 0.73)
+                )
+            );
+            const curlAmount = phyllotaxisConfig.phylloCurl
+                * motion.complexity
+                * radius
+                * norm
+                * Math.sin(
+                    (tau * norm * (lobes + 2))
+                    + (motion.drift * 1.19)
+                    + layerOffset
+                );
 
             return {
-                x: cx + ((point.x - bounds.center.x) * scale),
-                y: cy - ((point.y - bounds.center.y) * scale)
+                x: (radialX * radial * lobe) - (radialY * curlAmount),
+                y: (radialY * radial * lobe) + (radialX * curlAmount)
+            };
+        }
+
+        function phyllotaxisSeedPoints(motion) {
+            const seedCount = Math.floor(clip(Math.floor(phyllotaxisConfig.phylloSeeds), 16, 1024));
+
+            return Array.from({ length: seedCount }, (_, index) => {
+                const norm = clip((index + 0.5) / Math.max(1, seedCount), 0, 1);
+                const theta = tau * (index * phyllotaxisDivergence());
+                return phyllotaxisPolarPoint(motion, norm, theta);
+            });
+        }
+
+        function smoothClosedPath(path, amount) {
+            const size = path.length;
+            const depth = clip(amount, 0, 1);
+
+            if (size < 3 || depth <= 0.000001) {
+                return path;
+            }
+
+            return path.map((current, index) => {
+                const previous = path[wrapIndex(index - 1, size)];
+                const next = path[wrapIndex(index + 1, size)];
+                const average = {
+                    x: (previous.x + current.x + next.x) / 3,
+                    y: (previous.y + current.y + next.y) / 3
+                };
+                return blendPoint(current, average, depth);
+            });
+        }
+
+        function phyllotaxisTracePath(points) {
+            const seedCount = points.length;
+            const sampleCount = Math.floor(clip(
+                Math.floor(phyllotaxisConfig.phylloTraceSamples),
+                64,
+                4096
+            ));
+            const stride = Math.max(1, Math.floor(phyllotaxisConfig.phylloTraceStride));
+            const rawPath = Array.from({ length: sampleCount }, (_, sampleIndex) => {
+                const position = (sampleIndex / sampleCount) * seedCount * stride;
+                const positionFloor = Math.floor(position);
+                const lowerIndex = wrapIndex(positionFloor, seedCount);
+                const upperIndex = wrapIndex(lowerIndex + stride, seedCount);
+                return blendPoint(points[lowerIndex], points[upperIndex], position - positionFloor);
+            });
+
+            return closePath(smoothClosedPath(rawPath, phyllotaxisConfig.phylloTraceSmooth));
+        }
+
+        function phyllotaxisArmPaths(points) {
+            const armCount = Math.floor(clip(Math.floor(phyllotaxisConfig.phylloArms), 0, 32));
+            const stride = Math.max(1, Math.floor(phyllotaxisConfig.phylloTraceStride));
+            const armLength = Math.max(2, Math.ceil(points.length / Math.max(1, armCount)));
+
+            return Array.from({ length: armCount }, (_, armIndex) => (
+                Array.from({ length: armLength }, (_, stepIndex) => (
+                    points[wrapIndex(armIndex + (stepIndex * stride), points.length)]
+                ))
+            ));
+        }
+
+        function phyllotaxisShellPaths(motion) {
+            const shellCount = Math.floor(clip(Math.floor(phyllotaxisConfig.phylloShells), 0, 24));
+            const samples = Math.floor(clip(
+                Math.round(phyllotaxisConfig.phylloTraceSamples / 4),
+                32,
+                512
+            ));
+
+            return Array.from({ length: shellCount }, (_, shellIndex) => {
+                const shellNorm = (shellIndex + 1) / Math.max(1, shellCount);
+                const layerOffset = ((shellIndex / Math.max(1, shellCount)) * 2) - 1;
+                const path = Array.from({ length: samples }, (_, sampleIndex) => {
+                    const theta = tau * (sampleIndex / samples);
+                    return phyllotaxisPolarPoint(motion, shellNorm, theta, layerOffset);
+                });
+                return closePath(path);
+            });
+        }
+
+        function phyllotaxisSpiralField(time) {
+            const motion = phyllotaxisMotion(time);
+            const points = phyllotaxisSeedPoints(motion);
+            const tracePath = phyllotaxisTracePath(points);
+            const paths = [
+                tracePath,
+                closePath(points),
+                ...phyllotaxisArmPaths(points),
+                ...phyllotaxisShellPaths(motion)
+            ];
+
+            return {
+                time,
+                paths,
+                meta: {
+                    name: "phyllotaxisSpiralField",
+                    algorithm: "phyllotaxisSpiralField",
+                    closed: true,
+                    version: 1,
+                    seeds: points.length,
+                    tracePoints: tracePath.length,
+                    arms: phyllotaxisConfig.phylloArms,
+                    shells: phyllotaxisConfig.phylloShells,
+                    divergence: phyllotaxisDivergence(),
+                    complexity: motion.complexity,
+                    loopPhase: motion.phase
+                }
             };
         }
 
         function fixedScopeBounds() {
-            const c = phaseLatticeConfig;
-            const repeatReach = Math.max(1, c.phaseLatticeFeedbackRepeats) * Math.abs(c.phaseLatticeFeedbackAmount);
-            const reach = Math.abs(c.phaseLatticeRadius) + Math.abs(c.phaseLatticeSpread)
-                + Math.abs(c.phaseLatticeFineAmount) + repeatReach;
+            const radialReach = Math.abs(phyllotaxisConfig.phylloRadius)
+                * (1 + Math.abs(phyllotaxisConfig.phylloLobeDepth));
+            const curlReach = Math.abs(phyllotaxisConfig.phylloCurl * phyllotaxisConfig.phylloRadius);
+            const reach = Math.hypot(radialReach, curlReach);
 
             return {
                 center: { x: 0, y: 0 },
-                span: Math.max(1, reach * 2.4)
+                span: Math.max(0.000001, reach * 2)
             };
         }
 
-        function phaseLatticeLoop(phase) {
-            const c = phaseLatticeConfig;
-            const sampleCount = Math.max(32, Math.floor(c.phaseLatticeSamples));
-            const repeats = Math.max(0, Math.floor(c.phaseLatticeFeedbackRepeats));
-            const repeatDenom = Math.max(1, repeats);
-            const radius = c.phaseLatticeRadius;
-            const radiusScale = Math.max(Math.abs(radius), 0.000001);
-            const partialA = Math.max(1, Math.floor(c.phaseLatticePartialA));
-            const partialB = Math.max(1, Math.floor(c.phaseLatticePartialB));
-            const partialC = Math.max(1, Math.floor(c.phaseLatticePartialC));
-            const partialD = Math.max(1, Math.floor(c.phaseLatticePartialD));
-            const spread = c.phaseLatticeSpread;
-            const fineAmount = c.phaseLatticeFineAmount;
-            const crossMod = c.phaseLatticeCrossMod;
-            const feedbackAmount = c.phaseLatticeFeedbackAmount;
-            const twist = c.phaseLatticeTwist;
-            const foldAmount = c.phaseLatticeFoldAmount;
-            const phaseDistortion = c.phaseLatticePhaseDistortion;
-            const phaseAngle = Math.PI * 2 * wrap(phase, 0, 1);
-            const morphCycles = Math.max(1, Math.floor(c.phaseLatticeMorphCycles));
-            const driftCycles = Math.max(1, Math.floor(c.phaseLatticeDriftCycles));
-            const morph = smoothStep((1 - Math.cos(phaseAngle * morphCycles)) * 0.5);
-            const drift = phaseAngle * driftCycles;
-            const path = [];
+        function compilePaths(paths) {
+            const compiledPath = new Path2D();
 
-            for (let i = 0; i < sampleCount; i += 1) {
-                const norm = i / sampleCount;
-                const theta = Math.PI * 2 * norm;
-                const phaseWarp = morph * phaseDistortion * Math.sin((theta * partialC) - (drift * 2));
-                let x = radius * Math.cos(theta + drift + phaseWarp);
-                let y = radius * Math.sin(theta - drift - phaseWarp);
-                x += morph * spread * Math.sin((theta * partialA) + (drift * 2));
-                y += morph * spread * Math.cos((theta * partialB) - (drift * 2));
-                x += morph * fineAmount * Math.sin((theta * partialC) + ((y / radiusScale) * Math.PI * crossMod) + (drift * 3));
-                y += morph * fineAmount * Math.cos((theta * partialD) - ((x / radiusScale) * Math.PI * crossMod) - (drift * 3));
-
-                let p = { x, y };
-
-                for (let repeatIndex = 0; repeatIndex < repeats; repeatIndex += 1) {
-                    const depth = (repeatIndex + 1) / repeatDenom;
-                    const strength = morph * depth;
-                    const angle = twist * strength * Math.sin(
-                        ((p.x / radiusScale) * Math.PI * (partialA + repeatIndex + 1))
-                        + ((p.y / radiusScale) * Math.PI * (partialB + 1))
-                        + (phaseAngle * (repeatIndex + 1))
-                    );
-                    const rotationCos = Math.cos(angle);
-                    const rotationSin = Math.sin(angle);
-                    p = {
-                        x: (p.x * rotationCos) - (p.y * rotationSin),
-                        y: (p.x * rotationSin) + (p.y * rotationCos)
-                    };
-
-                    const feedback = {
-                        x: Math.sin(((p.y / radiusScale) * Math.PI * (repeatIndex + 2)) + (theta * partialA) + (phaseAngle * (repeatIndex + 1))) * feedbackAmount * strength,
-                        y: Math.cos(((p.x / radiusScale) * Math.PI * (repeatIndex + 3)) - (theta * partialB) - (phaseAngle * (repeatIndex + 1))) * feedbackAmount * strength
-                    };
-                    p = {
-                        x: p.x + feedback.x,
-                        y: p.y + feedback.y
-                    };
-
-                    const folded = {
-                        x: radius * Math.sin((p.x / radiusScale) * Math.PI * 0.5),
-                        y: radius * Math.sin((p.y / radiusScale) * Math.PI * 0.5)
-                    };
-                    p = blendPoint(p, folded, clip(foldAmount * strength, 0, 1));
+            paths.forEach((path) => {
+                if (path.length === 0) {
+                    return;
                 }
 
-                path.push(p);
-            }
+                compiledPath.moveTo(path[0].x, path[0].y);
 
-            if (distPoint(path[path.length - 1], path[0]) > 0.000001) {
-                path.push({ ...path[0] });
-            }
-
-            return {
-                phase,
-                paths: [path],
-                meta: {
-                    name: "phaseLatticeLoop",
-                    algorithm: "phaseLatticeLoop",
-                    closed: true,
-                    version: 1,
-                    samples: sampleCount,
-                    feedbackRepeats: repeats,
-                    simpleToComplex: morph
+                for (let index = 1; index < path.length; index += 1) {
+                    compiledPath.lineTo(path[index].x, path[index].y);
                 }
+            });
+
+            return compiledPath;
+        }
+
+        function traceRenderPath(tracePath) {
+            const stride = Math.max(1, Math.floor(phyllotaxisConfig.phylloTraceStride));
+            const cycleSamples = Math.max(1, Math.floor((tracePath.length - 1) / stride));
+            return [...tracePath.slice(0, cycleSamples), tracePath[0]];
+        }
+
+        function getCompiledPhyllotaxisPaths(phase) {
+            const step = Math.round(wrap(phase, 0, 1) * scopePhaseStepCount) % scopePhaseStepCount;
+            const cachedPaths = scopePathCache.get(step);
+
+            if (cachedPaths) {
+                return cachedPaths;
+            }
+
+            const normalizedTime = step / scopePhaseStepCount;
+            const logicalTime = lerp(
+                phyllotaxisConfig.logicalTimeStart,
+                phyllotaxisConfig.logicalTimeEnd,
+                normalizedTime
+            );
+            const state = phyllotaxisSpiralField(logicalTime);
+            const tracePath = traceRenderPath(state.paths[0]);
+            const compiledPaths = {
+                trace: compilePaths([tracePath]),
+                field: compilePaths([tracePath, ...state.paths.slice(1)])
             };
+            scopePathCache.set(step, compiledPaths);
+
+            if (scopePathCache.size > scopePathCacheLimit) {
+                const oldestStep = scopePathCache.keys().next().value;
+                scopePathCache.delete(oldestStep);
+            }
+
+            return compiledPaths;
         }
 
         function resizeScope() {
+            if (!scopeSizeDirty) {
+                return;
+            }
+
             const bounds = scope.getBoundingClientRect();
-            const dpr = window.devicePixelRatio || 1;
+            const shortSide = Math.max(1, Math.min(bounds.width, bounds.height));
+            const dpr = Math.min(
+                window.devicePixelRatio || 1,
+                scopeMaxPixelRatio,
+                scopeMaxBackingSize / shortSide
+            );
             const width = Math.max(1, Math.round(bounds.width * dpr));
             const height = Math.max(1, Math.round(bounds.height * dpr));
 
@@ -225,9 +507,53 @@
                 scope.height = height;
                 scopeContext.clearRect(0, 0, scope.width, scope.height);
             }
+
+            scopeSizeDirty = false;
+        }
+
+        function drawCompiledPaths(compiledPath, strokeStyle, lineWidth) {
+            const side = Math.min(scope.width, scope.height);
+            const scale = (side * 0.84) / scopeBounds.span;
+            const cx = scope.width * 0.5;
+            const cy = scope.height * 0.5;
+
+            scopeContext.save();
+            scopeContext.setTransform(
+                scale,
+                0,
+                0,
+                0 - scale,
+                cx - (scopeBounds.center.x * scale),
+                cy + (scopeBounds.center.y * scale)
+            );
+            scopeContext.strokeStyle = strokeStyle;
+            scopeContext.lineWidth = lineWidth / Math.max(scale, 0.000001);
+            scopeContext.lineJoin = "round";
+            scopeContext.lineCap = "round";
+            scopeContext.stroke(compiledPath);
+            scopeContext.restore();
         }
 
         function drawScopeFrame(now) {
+            scopeFrameRequest = null;
+
+            if (document.hidden) {
+                return;
+            }
+
+            if (scopeLastFrameTime !== null) {
+                const frameElapsed = now - scopeLastFrameTime;
+
+                if (frameElapsed < scopeFrameInterval - 1) {
+                    scheduleScopeFrame();
+                    return;
+                }
+
+                scopeLastFrameTime = now;
+            } else {
+                scopeLastFrameTime = now;
+            }
+
             if (scopeStartTime === null) {
                 scopeStartTime = now;
             }
@@ -235,56 +561,60 @@
             resizeScope();
 
             const elapsed = (now - scopeStartTime) / 1000;
-            const phase = wrap(elapsed / phaseLatticeConfig.visualDuration, 0, 1);
-            const bounds = fixedScopeBounds();
-            const rect = {
-                left: 0,
-                top: 0,
-                width: scope.width,
-                height: scope.height
-            };
+            const phase = wrap(elapsed / phyllotaxisConfig.duration, 0, 1);
 
             scopeContext.clearRect(0, 0, scope.width, scope.height);
             scopeContext.save();
             scopeContext.globalCompositeOperation = "source-over";
 
-            for (let age = phaseLatticeConfig.trailCount; age > 0; age -= 1) {
-                const trailPhase = wrap(phase - (age * phaseLatticeConfig.trailSpacing), 0, 1);
-                const state = phaseLatticeLoop(trailPhase);
-                const alpha = 0.04 + ((phaseLatticeConfig.trailCount - age) * 0.028);
-                drawPath(state.paths[0], rect, bounds, `rgba(220, 220, 220, ${alpha})`, Math.max(0.65, scope.width / 1000));
+            for (let age = phyllotaxisConfig.trailCount; age > 0; age -= 1) {
+                const trailPhase = wrap(phase - (age * phyllotaxisConfig.trailSpacing), 0, 1);
+                const trailPaths = getCompiledPhyllotaxisPaths(trailPhase);
+                const alpha = 0.04 + ((phyllotaxisConfig.trailCount - age) * 0.028);
+                drawCompiledPaths(
+                    trailPaths.trace,
+                    `rgba(220, 220, 220, ${alpha})`,
+                    Math.max(0.65, scope.width / 1000)
+                );
             }
 
-            const state = phaseLatticeLoop(phase);
-            drawPath(state.paths[0], rect, bounds, "rgba(255, 255, 255, 0.2)", Math.max(1, scope.width / 620));
-            drawPath(state.paths[0], rect, bounds, "rgba(248, 248, 248, 0.98)", Math.max(0.75, scope.width / 900));
+            const paths = getCompiledPhyllotaxisPaths(phase);
+            drawCompiledPaths(paths.field, "rgba(255, 255, 255, 0.2)", Math.max(1, scope.width / 620));
+            drawCompiledPaths(paths.field, "rgba(248, 248, 248, 0.98)", Math.max(0.75, scope.width / 900));
             scopeContext.restore();
 
-            requestAnimationFrame(drawScopeFrame);
+            scheduleScopeFrame();
         }
 
-        function drawPath(path, rect, bounds, strokeStyle, lineWidth) {
-            if (path.length === 0) {
+        function scheduleScopeFrame() {
+            if (scopeFrameRequest === null && !document.hidden) {
+                scopeFrameRequest = requestAnimationFrame(drawScopeFrame);
+            }
+        }
+
+        const scopeResizeObserver = new ResizeObserver(() => {
+            scopeSizeDirty = true;
+            scheduleScopeFrame();
+        });
+
+        scopeResizeObserver.observe(scope);
+
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) {
+                if (scopeFrameRequest !== null) {
+                    cancelAnimationFrame(scopeFrameRequest);
+                    scopeFrameRequest = null;
+                }
+
                 return;
             }
 
-            const first = toScreen(path[0], rect, bounds);
-            scopeContext.beginPath();
-            scopeContext.moveTo(first.x, first.y);
+            scopeLastFrameTime = null;
+            scopeSizeDirty = true;
+            scheduleScopeFrame();
+        });
 
-            for (let i = 1; i < path.length; i += 1) {
-                const point = toScreen(path[i], rect, bounds);
-                scopeContext.lineTo(point.x, point.y);
-            }
-
-            scopeContext.strokeStyle = strokeStyle;
-            scopeContext.lineWidth = lineWidth;
-            scopeContext.lineJoin = "round";
-            scopeContext.lineCap = "round";
-            scopeContext.stroke();
-        }
-
-        requestAnimationFrame(drawScopeFrame);
+        scheduleScopeFrame();
     </script>
 </body>
 </html>
