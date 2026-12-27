@@ -32,7 +32,6 @@
 </head>
 <body>
     <audio id="audio-fallback" loop preload="none">
-        <source src="index.wav" type="audio/wav">
         Your browser does not support HTML5 audio.
     </audio>
     <canvas class="scope" id="phyllotaxis-field" width="640" height="640" aria-label="Phyllotaxis spiral field"></canvas>
@@ -44,6 +43,7 @@
         </svg>
     </button>
     <script>
+        const audioFile = Math.random() < 0.5 ? "ndxA.wav" : "ndxAA.wav";
         const fallbackAudio = document.getElementById("audio-fallback");
         const audioToggle = document.getElementById("audio-toggle");
         const AudioContextConstructor = window.AudioContext || window.webkitAudioContext;
@@ -76,6 +76,9 @@
                 && fallbackAudio.paused !== false
                 && typeof fallbackAudio.play === "function"
             ) {
+                if (!fallbackAudio.src) {
+                    fallbackAudio.src = audioFile;
+                }
                 fallbackAudio.play().then(updateAudioToggle).catch(updateAudioToggle);
             }
         }
@@ -118,10 +121,10 @@
         }
 
         async function loadSeamlessAudio(context) {
-            const response = await fetch("index.wav", { cache: "force-cache" });
+            const response = await fetch(audioFile, { cache: "force-cache" });
 
             if (!response.ok) {
-                throw new Error(`Unable to load index.wav (${response.status})`);
+                throw new Error(`Unable to load ${audioFile} (${response.status})`);
             }
 
             const audioBuffer = await context.decodeAudioData(await response.arrayBuffer());
